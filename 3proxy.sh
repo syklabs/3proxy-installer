@@ -3,8 +3,8 @@
 # 3proxy 一键安装 / 卸载脚本
 # 支持系统：Ubuntu
 # 用法：
-#   安装：sudo bash install_3proxy.sh
-#   卸载：sudo bash install_3proxy.sh --uninstall
+#   安装：sudo bash 3proxy.sh [-I]
+#   卸载：sudo bash 3proxy.sh --uninstall
 # 幂等性设计：已安装则提示信息并退出，不覆盖原有配置
 # =============================================================================
 
@@ -17,6 +17,7 @@ PROXY_VERSION="1.0.3"
 ARCH="x86_64"
 DEB_FILE="3proxy-${PROXY_VERSION}.${ARCH}.deb"
 DOWNLOAD_URL="https://github.com/3proxy/3proxy/releases/download/${PROXY_VERSION}/${DEB_FILE}"
+CFG_TEMPLATE_URL="https://raw.githubusercontent.com/syklabs/3proxy-installer/main/3proxy.cfg"
 
 ADD_USER_SCRIPT="/bin/add3proxyuser"
 CFG_DIR="/etc/3proxy"
@@ -28,7 +29,7 @@ CFG_SUB_BANDLIMITERS_PATH="${CFG_SUB_DIR}/bandlimiters"
 LOG_DIR="/var/log/3proxy"
 DB_DIR="/var/lib/3proxy"
 
-# 代理端口（如需修改，同步更新 3proxy.cfg 中对应的端口号）
+# 代理端口（部署时自动替换 3proxy.cfg 中的端口占位符）
 HTTP_PORT=11038
 SOCKS_PORT=11080
 ADMIN_PORT=3080
@@ -38,10 +39,6 @@ ADMIN_USER="admin"
 ADMIN_PASS=$(tr -dc 'A-Za-z0-9!@#$%^&*_+-' </dev/urandom | head -c 16 || true)
 NORMAL_USER="soorush"
 NORMAL_PASS=$(tr -dc 'A-Za-z0-9!@#$%^&*_+-' </dev/urandom | head -c 16 || true)
-
-# 配置模板路径（与本脚本放在同一目录）
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CFG_TEMPLATE="${SCRIPT_DIR}/3proxy.cfg"
 
 # 是否自动配置了 UFW
 UFW_STATUS=0
@@ -180,12 +177,27 @@ add_users() {
 # ─────────────────────────────────────────────
 # 部署配置文件
 # ─────────────────────────────────────────────
+prepare_config_template() {
+    local script_path="${BASH_SOURCE[0]:-}"
+    if [[ -f "${script_path}" ]]; then
+        local script_dir
+        script_dir=$(cd -- "$(dirname -- "${script_path}")" && pwd)
+        CFG_TEMPLATE="${script_dir}/3proxy.cfg"
+        [[ -f "${CFG_TEMPLATE}" ]] \
+            || error "未找到配置文件模板：${CFG_TEMPLATE}，请确保 3proxy.cfg 与本脚本在同一目录下。"
+        return
+    fi
+
+    CFG_TEMPLATE=$(mktemp -t 3proxy-config.XXXXXX)
+    trap 'rm -f -- "${CFG_TEMPLATE}"' EXIT
+    info "下载 3proxy 配置模板..."
+    curl -fsSL --connect-timeout 10 --max-time 30 -o "${CFG_TEMPLATE}" "${CFG_TEMPLATE_URL}" \
+        || error "下载配置文件模板失败：${CFG_TEMPLATE_URL}"
+    [[ -s "${CFG_TEMPLATE}" ]] || error "下载的配置文件模板为空：${CFG_TEMPLATE_URL}"
+}
+
 deploy_config() {
     local public_ip="$1"
-
-    [[ -f "${CFG_TEMPLATE}" ]] \
-        || error "未找到配置文件模板：${CFG_TEMPLATE}，请确保 3proxy.cfg 与本脚本在同一目录下。"
-
     info "部署配置文件..."
 
     # 确保运行时目录存在（log 目录不会自动创建）
@@ -358,11 +370,12 @@ main() {
             check_ubuntu
             uninstall_3proxy
             ;;
-        "")
+        ""|-I)
             check_root
             check_ubuntu
             check_prerequisites
             check_already_installed
+            prepare_config_template
 
             local public_ip
             public_ip=$(get_public_ip)
@@ -377,8 +390,8 @@ main() {
             ;;
         *)
             echo "用法："
-            echo "  安装：sudo bash $0"
-            echo "  卸载：sudo bash $0 --uninstall"
+            echo "  安装：sudo bash 3proxy.sh [-I]"
+            echo "  卸载：sudo bash 3proxy.sh --uninstall"
             exit 1
             ;;
     esac
